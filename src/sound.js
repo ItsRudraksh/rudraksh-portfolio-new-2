@@ -1,6 +1,10 @@
 // src/sound.js
 // Procedural Web Audio API sound design & score for "The Machine Behind the Click"
 // Rooms: 0=Intro (silent), 1=Cadence, 2=VinylDeck, 3=Kinema, 4=Voxa, 5=Daylight City
+import cocoaMap from './cadence-cocoa.json';
+
+const CADENCE_AUDIO_URL = './cadence-cocoa.mp3';
+const VINYL_AUDIO_URL = './vinyl-track.mp3';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const smoothstep = (x) => {
@@ -572,6 +576,19 @@ export function makeSound() {
   // Act buses
   const actGains = [null, null, null, null, null, null];
 
+  // Act 1: Cadence real WOB Rainy 75 PRO (FR4 + Kailh Cocoa) audio engine
+  let cadenceBuf = null;
+  let cadenceLoading = false;
+  let cadenceLowMid = null;
+  let cadenceFoamNotch = null;
+  let cadencePePop = null;
+  let cadenceHighShelf = null;
+  let cadenceLowPass = null;
+  let cadenceGain = null;
+  let cadenceUpNoise = null;
+  const cocoaTimings = cocoaMap?.timing || {};
+  const cocoaFallbackKeys = ['KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyJ', 'KeyK', 'KeyL'];
+
   // Act 1: Cadence amber servo
   let act1HumGain = null;
   let act1AirGain = null;
@@ -743,6 +760,63 @@ export function makeSound() {
 
     servoSrc.start();
     act1ServoOsc.start();
+
+    // Cadence 5-band hardware acoustic chain (from ItsRudraksh/cadence switchAudio.ts)
+    cadenceLowMid = ctx.createBiquadFilter();
+    cadenceLowMid.type = 'peaking';
+    cadenceLowMid.frequency.value = 310;
+    cadenceLowMid.Q.value = 1.1;
+    cadenceLowMid.gain.value = 1.2;
+
+    cadenceFoamNotch = ctx.createBiquadFilter();
+    cadenceFoamNotch.type = 'peaking';
+    cadenceFoamNotch.frequency.value = 760;
+    cadenceFoamNotch.Q.value = 1.6;
+    cadenceFoamNotch.gain.value = -1.5;
+
+    cadencePePop = ctx.createBiquadFilter();
+    cadencePePop.type = 'peaking';
+    cadencePePop.frequency.value = 1850;
+    cadencePePop.Q.value = 1.4;
+    cadencePePop.gain.value = 1.6;
+
+    cadenceHighShelf = ctx.createBiquadFilter();
+    cadenceHighShelf.type = 'highshelf';
+    cadenceHighShelf.frequency.value = 3200;
+    cadenceHighShelf.gain.value = 0.8;
+
+    cadenceLowPass = ctx.createBiquadFilter();
+    cadenceLowPass.type = 'lowpass';
+    cadenceLowPass.frequency.value = 11000;
+    cadenceLowPass.Q.value = 0.65;
+
+    cadenceGain = ctx.createGain();
+    cadenceGain.gain.value = 1.15;
+
+    cadenceLowMid.connect(cadenceFoamNotch);
+    cadenceFoamNotch.connect(cadencePePop);
+    cadencePePop.connect(cadenceHighShelf);
+    cadenceHighShelf.connect(cadenceLowPass);
+    cadenceLowPass.connect(cadenceGain);
+    cadenceGain.connect(cueBus);
+
+    // Subtle key-up return noise buffer (Cadence playKeyUp)
+    const upLen = Math.floor(ctx.sampleRate * 0.024);
+    cadenceUpNoise = ctx.createBuffer(1, upLen, ctx.sampleRate);
+    const upOut = cadenceUpNoise.getChannelData(0);
+    const upRng = makeRng(7575);
+    for (let i = 0; i < upLen; i++) {
+      upOut[i] = (upRng() * 2 - 1) * Math.exp((-i / upLen) * 8.5);
+    }
+
+    if (!cadenceLoading) {
+      cadenceLoading = true;
+      fetch(CADENCE_AUDIO_URL)
+        .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status))))
+        .then((ab) => ctx.decodeAudioData(ab))
+        .then((buf) => { cadenceBuf = buf; })
+        .catch(() => {});
+    }
   }
 
   function buildAct2() {
@@ -806,10 +880,29 @@ export function makeSound() {
     scratchNoiseGain.connect(bus);
     scratchSrc.start();
 
-    // Start off-thread render of the stereo lofi jazz score
+    // Load real VinylDeck track ("Midnight Pacific Drive") + build exact reversed buffer for live scratching
     if (!vinylRendering) {
       vinylRendering = true;
-      renderVinylJazzLoops(ctx.sampleRate)
+      const loadRealTrack = async () => {
+        const res = await fetch(VINYL_AUDIO_URL);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const ab = await res.arrayBuffer();
+        const fwdBuf = await ctx.decodeAudioData(ab);
+        const chCount = fwdBuf.numberOfChannels;
+        const len = fwdBuf.length;
+        const revBuf = ctx.createBuffer(chCount, len, fwdBuf.sampleRate);
+        for (let ch = 0; ch < chCount; ch++) {
+          const srcData = fwdBuf.getChannelData(ch);
+          const revData = revBuf.getChannelData(ch);
+          for (let i = 0; i < len; i++) {
+            revData[len - 1 - i] = srcData[i];
+          }
+        }
+        return { fwdBuf, revBuf, loopDur: fwdBuf.duration };
+      };
+
+      loadRealTrack()
+        .catch(() => renderVinylJazzLoops(ctx.sampleRate))
         .then((res) => {
           if (!res || !ctx) return;
           vinylFwdBuf = res.fwdBuf;
@@ -1412,6 +1505,80 @@ export function makeSound() {
     done();
   }
 
+  function playKey(code = 'KeyA', opts = {}) {
+    if (!unlocked || !ctx || muted || ctx.state !== 'running') return;
+    if (!cadenceBuf || !cadenceLowMid) {
+      cue('key', 0.72);
+      return;
+    }
+    const timing = cocoaTimings[code]
+      || (code === 'Space' ? cocoaTimings.Space : null)
+      || (code === 'Enter' ? cocoaTimings.Enter : null)
+      || (code === 'Backspace' ? cocoaTimings.Backspace : null)
+      || cocoaTimings[cocoaFallbackKeys[Math.floor(Math.random() * cocoaFallbackKeys.length)]]
+      || [0, 140];
+
+    const startSec = Math.max(0, timing[0] / 1000);
+    const endSec = Math.min(cadenceBuf.duration, timing[1] / 1000);
+    const dur = Math.max(0.035, Math.min(0.24, endSec - startSec));
+    const now = ctx.currentTime;
+
+    // Couple Cadence's 5-band acoustic EQ subtly to the 3D layer-separation slider!
+    const splitVal = clamp(opts.split ?? 0.62, 0, 1);
+    cadenceLowMid.gain.setTargetAtTime(1.8 - splitVal * 2.4, now, 0.02);
+    cadencePePop.gain.setTargetAtTime(1.2 + splitVal * 1.4, now, 0.02);
+    cadenceHighShelf.gain.setTargetAtTime(0.4 + splitVal * 1.6, now, 0.02);
+
+    const src = ctx.createBufferSource();
+    src.buffer = cadenceBuf;
+    const isMod = code === 'Space' || code === 'Enter' || code === 'Backspace' || code === 'ShiftLeft' || code === 'ShiftRight';
+    src.playbackRate.value = (isMod ? 0.985 : 1.0) + (Math.random() - 0.5) * 0.032;
+
+    const env = ctx.createGain();
+    const vol = (isMod ? 0.96 : 0.88) * (0.94 + Math.random() * 0.12);
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(vol, now + 0.002);
+    env.gain.setValueAtTime(vol, now + Math.max(0.01, dur - 0.014));
+    env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = clamp((opts.panX ?? 0) * 0.45, -0.5, 0.5);
+
+    src.connect(env);
+    env.connect(pan);
+    pan.connect(cadenceLowMid);
+
+    src.start(now, startSec, dur + 0.005);
+    src.stop(now + dur + 0.008);
+  }
+
+  function playKeyUp(code = 'KeyA', opts = {}) {
+    if (!unlocked || !ctx || muted || ctx.state !== 'running' || !cadenceUpNoise || !cadenceLowMid) return;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = cadenceUpNoise;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = code === 'Space' ? 1850 : 2750 + (Math.random() - 0.5) * 320;
+    bp.Q.value = 1.6;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.095, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = clamp((opts.panX ?? 0) * 0.45, -0.5, 0.5);
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(pan);
+    pan.connect(cadenceLowMid);
+
+    src.start(now);
+    src.stop(now + 0.024);
+  }
+
   function triggerNeedleDrop() {
     if (!ctx || muted || ctx.state !== 'running') return;
     const now = ctx.currentTime;
@@ -1447,10 +1614,16 @@ export function makeSound() {
 
     const now = ctx.currentTime;
 
-    // Crossfade rooms smoothly (act 0 = completely silent)
+    // Continuous position-aware room crossfade (act 0 = silent until crossing boundary into act 1)
+    const posCont = curAct + uu;
     for (let i = 1; i <= 5; i++) {
-      const target = (curAct === i) ? 1 : 0;
-      const tau = curAct === 0 ? 0.09 : 0.14;
+      let target = 0;
+      if (posCont >= i - 0.12 && posCont <= i + 1.12) {
+        const fadeIn = smoothstep((posCont - (i - 0.12)) / 0.24);
+        const fadeOut = i === 5 ? 1 : (1 - smoothstep((posCont - (i + 0.88)) / 0.24));
+        target = fadeIn * fadeOut;
+      }
+      const tau = posCont < 0.88 ? 0.08 : 0.12;
       actGains[i].gain.setTargetAtTime(target, now, tau);
     }
 
@@ -1585,5 +1758,5 @@ export function makeSound() {
     return smoothLevel;
   }
 
-  return { unlock, setMuted, cue, tick };
+  return { unlock, setMuted, cue, playKey, playKeyUp, tick };
 }

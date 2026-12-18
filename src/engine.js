@@ -6,7 +6,7 @@ const rooms=[null,()=>import('./cadence.js'),()=>import('./platter.js'),()=>impo
 const files=['','cadence','platter','cinema','voice','capital']
 export const clamp=(n,a=0,b=1)=>Math.min(b,Math.max(a,n))
 const smooth=T.MathUtils.smoothstep
-export const initial=()=>({keys:{},split:.62,spin:0,shutter:.17,disc:0,needle:1,level:.21,speed:1,dragging:false,connect:0,speaking:0,selected:-1,zoom:0,yaw:0,pitch:0,distance:1,force:0,mx:0,my:0,still:false,reading:0})
+export const initial=()=>({keys:{},split:.62,spin:0,shutter:.17,disc:0,needle:1,press:0,level:.21,speed:1,dragging:false,connect:0,speaking:0,selected:-1,zoom:0,yaw:0,pitch:0,distance:1,force:0,mx:0,my:0,still:false,reading:0})
 export function makeEngine(canvas,proof=false){
  const mobile=matchMedia('(pointer:coarse)').matches
  const renderer=new T.WebGLRenderer({canvas,antialias:false,powerPreference:'high-performance',preserveDrawingBuffer:proof})
@@ -89,7 +89,7 @@ export function makeEngine(canvas,proof=false){
   renderer.info.reset()
   const section=Math.min(5,Math.floor(position)),u=position-section
   const boundary=Math.round(position)
-  const radius=boundary===1?.046:.082
+  const radius=boundary===1?.072:.088
   const cross=boundary>0&&boundary<=5&&Math.abs(position-boundary)<radius && cache[boundary]&&cache[boundary-1]
   if(!cross)return shotAt(section,u,t,s)
   const v=smooth(position,boundary-radius,boundary+radius)

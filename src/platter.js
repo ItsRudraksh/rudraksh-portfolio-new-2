@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { loadVinylPressing } from './vinylPressing.js';
 
 const PLATTER_X = -0.62;
 const PLATTER_Z = 0.05;
@@ -244,16 +245,31 @@ function createDustTexture() {
 
 /** Builds the bespoke anisotropic iridescent vinyl groove material on MeshPhysicalMaterial. */
 function createVinylMaterial() {
+  const dummyTex = new THREE.DataTexture(new Uint8Array([14, 12, 18, 255]), 1, 1);
+  dummyTex.colorSpace = THREE.SRGBColorSpace;
+  dummyTex.needsUpdate = true;
+
+  const uniforms = {
+    uPressMix: { value: 0 },
+    uPressMap: { value: dummyTex },
+    uAccentColor: { value: new THREE.Color(0xff7246) },
+  };
+
   const mat = new THREE.MeshPhysicalMaterial({
-    color: 0x09090b,
+    color: 0xffffff,
     roughness: 0.16,
     metalness: 0.08,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.08,
+    clearcoat: 0.95,
+    clearcoatRoughness: 0.07,
     reflectivity: 0.95,
     ior: 1.54,
   });
+  mat.userData.uniforms = uniforms;
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uPressMix = uniforms.uPressMix;
+    shader.uniforms.uPressMap = uniforms.uPressMap;
+    shader.uniforms.uAccentColor = uniforms.uAccentColor;
+
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -276,10 +292,23 @@ function createVinylMaterial() {
       .replace(
         '#include <common>',
         `#include <common>
+        uniform float uPressMix;
+        uniform sampler2D uPressMap;
+        uniform vec3 uAccentColor;
         varying vec3 vVinylPos;
         varying vec3 vVinylWorldPos;
         varying vec3 vVinylViewRad;
         varying vec3 vVinylWorldTan;`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec2 discUv = clamp(vVinylPos.xz / (2.38 * 2.0) + 0.5, 0.0, 1.0);
+        vec3 blackWax = vec3(0.012, 0.012, 0.016);
+        vec3 customWax = texture2D(uPressMap, discUv).rgb;
+        float rCol = length(vVinylPos.xz);
+        float rimGlow = smoothstep(2.22, 2.38, rCol) * 0.16;
+        diffuseColor.rgb = mix(blackWax, customWax * 0.92 + uAccentColor * rimGlow, uPressMix);`
       )
       .replace(
         '#include <normal_fragment_maps>',
@@ -312,7 +341,8 @@ function createVinylMaterial() {
         float rIri = length(vVinylPos.xz);
         float band = smoothstep(0.92, 0.95, rIri) * (1.0 - smoothstep(2.30, 2.33, rIri));
         vec3 spectral = 0.5 + 0.5 * cos(6.2831 * (rIri * 1.45 + dot(viewW, normalize(vVinylWorldTan)) * 0.9) + vec3(0.0, 2.094, 4.188));
-        outgoingLight += spectral * aniso * band * 0.14;
+        vec3 sheenCol = mix(spectral, mix(spectral, uAccentColor * 1.35, 0.55), uPressMix);
+        outgoingLight += sheenCol * aniso * band * (0.14 + 0.08 * uPressMix);
         #include <opaque_fragment>`
       );
   };
@@ -599,19 +629,52 @@ export function build(scene) {
     new THREE.Vector2(0.05, 1.388),
   ];
   const vinylGeo = new THREE.LatheGeometry(vinylProfile, 128);
-  const vinylDisc = new THREE.Mesh(vinylGeo, createVinylMaterial());
+  const vinylMat = createVinylMaterial();
+  const vinylDisc = new THREE.Mesh(vinylGeo, vinylMat);
   vinylDisc.castShadow = vinylDisc.receiveShadow = true;
   record.add(vinylDisc);
 
-  // Brick-red & cream record label (CircleGeometry rotated flat so upright from +Z)
-  const labelMesh = new THREE.Mesh(
-    new THREE.CircleGeometry(0.735, 72),
-    new THREE.MeshStandardMaterial({ map: createLabelTexture(), roughness: 0.42, metalness: 0.05 })
-  );
+  // Classic brick-red label + custom cover-art label crossfading cleanly with uPressMix
+  const baseLabelTex = createLabelTexture();
+  const labelMat = new THREE.MeshStandardMaterial({ map: baseLabelTex, roughness: 0.42, metalness: 0.05 });
+  const labelMesh = new THREE.Mesh(new THREE.CircleGeometry(0.735, 72), labelMat);
   labelMesh.rotation.x = -Math.PI / 2;
   labelMesh.position.y = 1.3905;
   labelMesh.receiveShadow = true;
   record.add(labelMesh);
+
+  const customLabelMat = new THREE.MeshStandardMaterial({
+    map: baseLabelTex,
+    roughness: 0.36,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const customLabelMesh = new THREE.Mesh(new THREE.CircleGeometry(0.736, 72), customLabelMat);
+  customLabelMesh.rotation.x = -Math.PI / 2;
+  customLabelMesh.position.y = 1.3916;
+  record.add(customLabelMesh);
+
+  // Propped vinyl jacket sleeve on stage behind-left of deck (displays vibrant cover art)
+  const sleeveGroup = new THREE.Group();
+  sleeveGroup.position.set(-4.35, 1.46, -2.55);
+  sleeveGroup.rotation.set(-0.14, 0.44, 0.03);
+  const sleeveCardMat = new THREE.MeshStandardMaterial({ color: 0x1a1219, roughness: 0.75, metalness: 0.05 });
+  const sleeveArtMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.46,
+    metalness: 0.04,
+    emissive: 0x221622,
+    emissiveIntensity: 0.16,
+  });
+  const sleeveBox = new THREE.Mesh(new RoundedBoxGeometry(2.68, 2.68, 0.075, 2, 0.015), sleeveCardMat);
+  sleeveBox.castShadow = sleeveBox.receiveShadow = true;
+  const sleeveFront = new THREE.Mesh(new THREE.PlaneGeometry(2.60, 2.60), sleeveArtMat);
+  sleeveFront.position.z = 0.041;
+  sleeveGroup.add(sleeveBox, sleeveFront);
+  sleeveGroup.visible = false;
+  deckRoot.add(sleeveGroup);
 
   // Machined Chrome Center Spindle & Gold Stabilizer Collar
   const spindleGeo = mergeNormalized([
@@ -907,11 +970,70 @@ export function build(scene) {
   const vAim = new THREE.Vector3();
   const vDir = new THREE.Vector3();
 
-  return function update(camera, u, t, s = {}) {
+  // Base audiophile lighting colors + extracted album cover palette targets
+  const baseBg = new THREE.Color(0x14070e);
+  const baseFill = new THREE.Color(0xff7d54);
+  const baseRim = new THREE.Color(0xc2ceff);
+  const baseAccent = new THREE.Color(0xff4a1c);
+  const baseHemiSky = new THREE.Color(0x4a2036);
+
+  const pressBg = baseBg.clone();
+  const pressFill = baseFill.clone();
+  const pressRim = baseRim.clone();
+  const pressAccent = baseAccent.clone();
+  const pressHemiSky = baseHemiSky.clone();
+  let pressingReady = false;
+
+  loadVinylPressing((info) => {
+    vinylMat.userData.uniforms.uPressMap.value = info.waxTexture;
+    vinylMat.userData.uniforms.uAccentColor.value.setRGB(
+      info.palette.accent[0] / 255,
+      info.palette.accent[1] / 255,
+      info.palette.accent[2] / 255
+    );
+    customLabelMat.map = info.labelTexture;
+    customLabelMat.needsUpdate = true;
+    sleeveArtMat.map = info.coverTexture;
+    sleeveArtMat.needsUpdate = true;
+    sleeveGroup.visible = true;
+
+    pressFill.setRGB(info.palette.primary[0] / 255, info.palette.primary[1] / 255, info.palette.primary[2] / 255);
+    pressRim.setRGB(info.palette.secondary[0] / 255, info.palette.secondary[1] / 255, info.palette.secondary[2] / 255);
+    pressAccent.setRGB(info.palette.accent[0] / 255, info.palette.accent[1] / 255, info.palette.accent[2] / 255);
+    pressBg.setRGB(
+      (info.palette.deepBase[0] / 255) * 0.42,
+      (info.palette.deepBase[1] / 255) * 0.36,
+      (info.palette.deepBase[2] / 255) * 0.56
+    );
+    pressHemiSky.copy(pressRim).lerp(pressFill, 0.45).multiplyScalar(0.55);
+    pressingReady = true;
+    update.pressingInfo = {
+      name: info.pressingName,
+      track: info.trackTitle,
+      album: info.albumTitle,
+      ms: info.pressMs,
+      hex: info.palette.hex,
+    };
+  });
+
+  function update(camera, u, t, s = {}) {
     const disc = s.disc ?? t * 1.4;
     const needle = THREE.MathUtils.clamp(s.needle ?? 1, 0, 1);
     const level = THREE.MathUtils.clamp(s.level ?? 0.35, 0, 1);
     const speed = THREE.MathUtils.clamp(s.speed ?? 1, 0, 2);
+    const pressMix = pressingReady ? THREE.MathUtils.clamp(s.press ?? 0, 0, 1) : 0;
+
+    // Morph vinyl disc from audiophile black to custom-pressed wax + cover art label + ambient palette
+    vinylMat.userData.uniforms.uPressMix.value = pressMix;
+    customLabelMat.opacity = pressMix;
+    sleeveArtMat.emissiveIntensity = 0.08 + pressMix * 0.24 + level * 0.08;
+    sleeveGroup.position.y = 1.46 + Math.sin(t * 0.7) * 0.015 * pressMix;
+    scene.background.copy(baseBg).lerp(pressBg, pressMix * 0.72);
+    scene.fog.color.copy(scene.background);
+    fillLight.color.copy(baseFill).lerp(pressFill, pressMix * 0.85);
+    rimLight.color.copy(baseRim).lerp(pressRim, pressMix * 0.88);
+    accentLight.color.copy(baseAccent).lerp(pressAccent, pressMix * 0.78);
+    hemiLight.color.copy(baseHemiSky).lerp(pressHemiSky, pressMix * 0.65);
 
     // Drive rotating platter, label, spindle, strobe & brass capstan pulley
     record.rotation.y = disc;
@@ -978,5 +1100,7 @@ export function build(scene) {
     camera.updateProjectionMatrix();
 
     return Math.max(0.05, camera.position.distanceTo(vAim));
-  };
+  }
+  update.pressingInfo = null;
+  return update;
 }

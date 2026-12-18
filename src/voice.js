@@ -476,20 +476,15 @@ export function build(scene) {
   const srcWorld0 = v3(0, 0, 0), dstWorld0 = v3(0, 0, 0);
   sourceSocketObj.getWorldPosition(srcWorld0); destSocketObj.getWorldPosition(dstWorld0);
 
-  // Permanent structural conduits (all connected at s.connect = 0)
-  const conduitParts = [], collarParts = [];
-  for (const [ia, ib] of [[0, 1], [1, 2], [2, 3], [0, 4], [1, 4], [2, 5], [3, 5]]) {
-    const pa = moduleSpecs[ia].pos.clone().add(v3(0, 0, -0.08));
-    const pb = moduleSpecs[ib].pos.clone().add(v3(0, 0, -0.08));
-    const curve = new THREE.CatmullRomCurve3([pa, pa.clone().lerp(pb, 0.5).add(v3(0, -0.18, -0.26)), pb]);
-    conduitParts.push(new THREE.TubeGeometry(curve, 28, 0.026, 10, false));
-    for (const f of [0.22, 0.5, 0.78]) {
-      const pt = curve.getPoint(f), q = new THREE.Quaternion().setFromUnitVectors(v3(0, 1, 0), curve.getTangent(f));
-      collarParts.push(new THREE.CylinderGeometry(0.038, 0.038, 0.048, 12).applyQuaternion(q).translate(pt.x, pt.y, pt.z));
-    }
-  }
+  // Dynamic structural conduits + instanced chrome collars (recompute live when nodes are dragged!)
+  const conduitEdges = [[0, 1], [1, 2], [2, 3], [0, 4], [1, 4], [2, 5], [3, 5]];
+  const nodeOffsets = moduleSpecs.map(() => new THREE.Vector3());
+  const nodeTargets = moduleSpecs.map(() => new THREE.Vector3());
+  let activeNodeIdx = -1;
+  let cablesDirty = true;
+
   const conduitUniforms = { uTime: { value: 0 }, uConnect: { value: 0 } };
-  dataBankGroup.add(new THREE.Mesh(safeMerge(conduitParts), new THREE.ShaderMaterial({
+  const conduitMat = new THREE.ShaderMaterial({
     uniforms: conduitUniforms,
     vertexShader: `varying vec2 vUv; varying vec3 vNW; void main(){ vUv = uv; vNW = normalize(normalMatrix * normal); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: `
@@ -501,17 +496,22 @@ export function build(scene) {
         float fastP = smoothstep(0.5, 1.0, sin(vUv.x * 32.0 - uTime * 9.0) * 0.5 + 0.5);
         gl_FragColor = vec4(vec3(0.16, 0.24, 0.34) + fres * vec3(0.25, 0.45, 0.6) + vec3(0.22, 0.88, 1.0) * (baseP * 0.55 + fastP * surge * 2.1 + surge * 0.45), 1.0);
       }`,
-  })));
-  dataBankGroup.add(new THREE.Mesh(safeMerge(collarParts), matChrome));
+  });
 
-  // Final Lit Cable (materializes on s.connect 0..1)
-  const midY = (srcWorld0.y + dstWorld0.y) * 0.5, midZ = (srcWorld0.z + dstWorld0.z) * 0.5;
-  const finalCableCurve = new THREE.CatmullRomCurve3([
-    srcWorld0.clone(), v3(srcWorld0.x * 0.5, midY - 0.15, midZ + 0.18),
-    v3(0, midY - 0.21, midZ + 0.24), v3(dstWorld0.x * 0.5, midY - 0.15, midZ + 0.18), dstWorld0.clone(),
-  ]);
+  const conduitMeshes = conduitEdges.map(() => {
+    const m = new THREE.Mesh(new THREE.BufferGeometry(), conduitMat);
+    dataBankGroup.add(m);
+    return m;
+  });
+
+  const collarGeo = new THREE.CylinderGeometry(0.038, 0.038, 0.048, 12);
+  const collarInst = new THREE.InstancedMesh(collarGeo, matChrome, conduitEdges.length * 3);
+  collarInst.frustumCulled = false;
+  dataBankGroup.add(collarInst);
+
+  // Final Lit Cable (materializes on s.connect 0..1 and dynamically follows dragged source/dest nodes)
   const finalCableUniforms = { uTime: { value: 0 }, uConnect: { value: 0 } };
-  const finalCableMesh = new THREE.Mesh(new THREE.TubeGeometry(finalCableCurve, 64, 0.024, 14, false), new THREE.ShaderMaterial({
+  const finalCableMat = new THREE.ShaderMaterial({
     uniforms: finalCableUniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: `
@@ -527,8 +527,64 @@ export function build(scene) {
         vec3 col = mix(vec3(1.0, 0.28, 0.14), vec3(0.22, 0.88, 1.0), vUv.x) + vec3(0.85, 0.98, 1.0) * (tip * 2.4 + pulse * full * 1.6);
         gl_FragColor = vec4(col * (1.1 + full * 0.7), edge * 0.95);
       }`,
-  }));
+  });
+  const finalCableMesh = new THREE.Mesh(new THREE.BufferGeometry(), finalCableMat);
   dataBankGroup.add(finalCableMesh);
+
+  const _pa = v3(0, 0, 0), _pb = v3(0, 0, 0), _pm = v3(0, 0, 0);
+  const _colDummy = new THREE.Object3D(), _colUp = v3(0, 1, 0), _colQuat = new THREE.Quaternion();
+  const _srcW = v3(0, 0, 0), _dstW = v3(0, 0, 0);
+
+  function rebuildDynamicCables() {
+    let cIdx = 0;
+    for (let e = 0; e < conduitEdges.length; e++) {
+      const [ia, ib] = conduitEdges[e];
+      _pa.copy(moduleGroups[ia].position); _pa.z -= 0.08;
+      _pb.copy(moduleGroups[ib].position); _pb.z -= 0.08;
+      const dist = _pa.distanceTo(_pb);
+      const sag = 0.14 + Math.min(0.26, dist * 0.08);
+      _pm.copy(_pa).lerp(_pb, 0.5);
+      _pm.y -= sag;
+      _pm.z -= 0.24;
+      const curve = new THREE.CatmullRomCurve3([_pa.clone(), _pm.clone(), _pb.clone()]);
+      const oldGeo = conduitMeshes[e].geometry;
+      conduitMeshes[e].geometry = new THREE.TubeGeometry(curve, 22, 0.026, 8, false);
+      oldGeo.dispose();
+
+      for (const f of [0.22, 0.5, 0.78]) {
+        const pt = curve.getPoint(f);
+        const tan = curve.getTangent(f).normalize();
+        _colQuat.setFromUnitVectors(_colUp, tan);
+        _colDummy.position.copy(pt);
+        _colDummy.quaternion.copy(_colQuat);
+        _colDummy.scale.set(1, 1, 1);
+        _colDummy.updateMatrix();
+        collarInst.setMatrixAt(cIdx++, _colDummy.matrix);
+      }
+    }
+    collarInst.instanceMatrix.needsUpdate = true;
+
+    dataBankGroup.updateMatrixWorld(true);
+    sourceSocketObj.getWorldPosition(_srcW);
+    destSocketObj.getWorldPosition(_dstW);
+    const midX = (_srcW.x + _dstW.x) * 0.5;
+    const midY = (_srcW.y + _dstW.y) * 0.5;
+    const midZ = (_srcW.z + _dstW.z) * 0.5;
+    const span = _srcW.distanceTo(_dstW);
+    const droop = 0.14 + Math.min(0.28, span * 0.08);
+    const finalCurve = new THREE.CatmullRomCurve3([
+      _srcW.clone(),
+      v3(THREE.MathUtils.lerp(_srcW.x, midX, 0.5), midY - droop * 0.72, midZ + 0.18),
+      v3(midX, midY - droop, midZ + 0.24),
+      v3(THREE.MathUtils.lerp(_dstW.x, midX, 0.5), midY - droop * 0.72, midZ + 0.18),
+      _dstW.clone(),
+    ]);
+    const oldFinal = finalCableMesh.geometry;
+    finalCableMesh.geometry = new THREE.TubeGeometry(finalCurve, 44, 0.024, 10, false);
+    oldFinal.dispose();
+    cablesDirty = false;
+  }
+  rebuildDynamicCables();
 
   // 6. Atmospheric Particles, Opening White Glare & End Network Core
   const pPos = new Float32Array(750 * 3);
@@ -656,12 +712,30 @@ export function build(scene) {
     finMesh.instanceMatrix.needsUpdate = true;
 
     const frontHover = Math.sin(t * 1.15 + 4.2) * 0.022;
+    let movedAny = false;
     for (let i = 0; i < moduleGroups.length; i++) {
-      moduleGroups[i].position.y = moduleSpecs[i].pos.y + (i >= 4 ? frontHover : Math.sin(t * 1.15 + i * 1.05) * 0.024);
-      moduleLedMats[i].emissiveIntensity = 0.85 + 0.25 * Math.sin(t * 2.8 - i * 0.7) + connect * 1.65;
-      moduleSchemaMats[i].emissiveIntensity = 0.75 + connect * 1.1 + level * 0.25;
+      const off = nodeOffsets[i], tgt = nodeTargets[i];
+      const dx = tgt.x - off.x, dy = tgt.y - off.y;
+      if (Math.abs(dx) > 0.0004 || Math.abs(dy) > 0.0004) {
+        off.x += dx * 0.22;
+        off.y += dy * 0.22;
+        movedAny = true;
+      } else if (dx !== 0 || dy !== 0) {
+        off.x = tgt.x; off.y = tgt.y;
+        movedAny = true;
+      }
+      const hoverY = i >= 4 ? frontHover : Math.sin(t * 1.15 + i * 1.05) * 0.024;
+      moduleGroups[i].position.set(
+        moduleSpecs[i].pos.x + off.x,
+        moduleSpecs[i].pos.y + off.y + hoverY,
+        moduleSpecs[i].pos.z
+      );
+      const isAct = activeNodeIdx === i;
+      moduleLedMats[i].emissiveIntensity = (isAct ? 2.4 : 0.85) + 0.25 * Math.sin(t * 2.8 - i * 0.7) + connect * 1.65;
+      moduleSchemaMats[i].emissiveIntensity = (isAct ? 1.35 : 0.75) + connect * 1.1 + level * 0.25;
     }
-    finalCableMesh.position.y = frontHover;
+    if (movedAny || cablesDirty) rebuildDynamicCables();
+    else finalCableMesh.position.y = 0;
 
     conduitUniforms.uTime.value = t; conduitUniforms.uConnect.value = connect;
     finalCableUniforms.uTime.value = t; finalCableUniforms.uConnect.value = connect;
@@ -701,5 +775,19 @@ export function build(scene) {
   }
   update.source = new THREE.Vector3();
   update.destination = new THREE.Vector3();
+  update.modules = moduleGroups.map((group, index) => ({ group, index, basePos: moduleSpecs[index].pos }));
+  update.setNodeOffset = (index, dx, dy) => {
+    if (index < 0 || index >= nodeTargets.length) return;
+    nodeTargets[index].x = THREE.MathUtils.clamp(dx, -1.65, 1.65);
+    nodeTargets[index].y = THREE.MathUtils.clamp(dy, -0.95, 1.15);
+    cablesDirty = true;
+  };
+  update.getNodeOffset = (index) => ({ x: nodeTargets[index]?.x || 0, y: nodeTargets[index]?.y || 0 });
+  update.resetNodes = () => {
+    for (let i = 0; i < nodeTargets.length; i++) nodeTargets[i].set(0, 0, 0);
+    cablesDirty = true;
+  };
+  update.hasMovedNodes = () => nodeTargets.some((v) => Math.abs(v.x) > 0.01 || Math.abs(v.y) > 0.01);
+  update.setActiveNode = (index) => { activeNodeIdx = index; };
   return update;
 }
