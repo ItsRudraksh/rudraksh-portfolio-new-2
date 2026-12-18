@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#12100f">
+  <meta name="description"
+    content="Rudraksh Kapoor, software developer. Explore five software projects through a living 3D machine, from a keyboard switch to a miniature city.">
+  <title>Rudraksh Kapoor — The Machine Behind the Click</title>
+  <link rel="icon"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23ed390b'/%3E%3Cpath fill='%23fff' fill-rule='evenodd' d='M6 19V5h7a4.5 4.5 0 0 1 2 8.6L19 19h-4l-3.4-5H9v5ZM9 8v3h4a1.5 1.5 0 0 0 0-3Z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./src/style.css">
+</head>
+
+<body data-chapter="0">
+  <main id="app">
+    <canvas id="stage" aria-label="An interactive three-dimensional journey inside a mechanical keyboard"></canvas>
+    <div class="veil"></div>
+    <div id="pins"></div>
+
+    <section id="story">
+      <div id="words" aria-live="polite">
+        <h2 class="eyebrow"></h2>
+        <h1></h1>
+      </div>
+      <button id="case" class="under">Project notes <span>↗</span></button>
+      <div id="caption"></div>
+    </section>
+    <div id="citytitle">
+      <div class="eyebrow">Inside the R key</div>
+      <h2>Explore the <em>machine.</em></h2>
+    </div>
+    <div id="actions"></div>
+    <header>
+      <button id="home" aria-label="Rudraksh Kapoor, return to the key"><svg viewBox="0 0 134 66" fill="currentColor"
+          aria-hidden="true">
+          <path fill-rule="evenodd"
+            d="M1 65V1h33c25.4 0 31.6 28.5 12.2 38.9L64 65H45L29.7 43H18v22zm17-36h15.7c10.7 0 10.7-14 0-14H18z" />
+          <path d="M69 65V1h17v26.7L111 1h21l-27.3 28.8L134 65h-22L93 41l-7 7.4V65z" />
+        </svg><span>Rudraksh Kapoor<small>Software developer</small></span></button>
+      <div class="utilities"><button id="sound" aria-pressed="true"><svg viewBox="0 0 24 20" stroke="currentColor"
+            stroke-width="1.65">
+            <path d="M2 8v4M7 5v10M12 1v18M17 6v8M22 8v4" />
+          </svg><span>Sound on</span></button><button id="menu" aria-haspopup="dialog">Index <b></b></button></div>
+    </header>
+    <footer><button id="back" title="Previous act" aria-label="Previous act">←</button>
+      <div class="chapter"><span id="ordinal"></span><span id="where"></span></div>
+      <nav aria-label="Chapters" id="rail"></nav><button id="next"><span>Enter</span><i>→</i></button>
+    </footer>
+    <div id="loading" role="status"><span>RK</span><small>Setting the mechanism in motion</small></div>
+    <div id="mask"></div>
+    <audio preload="auto" id="intro" src="./first-contact.mp3"></audio>
+    <audio preload="metadata" id="voice" src="./voice.mp3"></audio>
+  </main>
+  <dialog id="index">
+    <div class="inside">
+      <div class="top">
+        <div class="eyebrow">Portfolio index</div><button class="close" data-dismiss>Close ×</button>
+      </div>
+      <div id="directory"></div>
+    </div>
+  </dialog>
+  <dialog id="detail">
+    <div class="inside">
+      <div class="top">
+        <div id="section" class="eyebrow"></div><button class="close" data-dismiss>Close ×</button>
+      </div>
+      <article id="page"></article>
+    </div>
+  </dialog>
+  <noscript>
+    <p>Rudraksh Kapoor · Software developer. View <a href="Rudraksh-Kapoor.pdf">my résumé</a> or <a
+        href="https://github.com/ItsRudraksh">my work on GitHub</a>.</p>
+  </noscript>
+  <script type="module" src="./src/main.js"></script>
+</body>
+
+</html>
